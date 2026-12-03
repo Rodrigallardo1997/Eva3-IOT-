@@ -16,7 +16,9 @@ data class CuentaRegistrada(
     val email: String,
     val salt: String,
     var passwordHash: String,
-    val rol: RolUsuario
+    val rol: RolUsuario,
+    var bloqueada: Boolean = false,
+    var intentosFallidos: Int = 0
 )
 
 // Clase para manejar la conexion con Firebase Auth y Realtime Database
@@ -40,8 +42,14 @@ class FirebaseRepository {
     private val refHistorial = db?.getReference("cadena_frio/historial")
     private val refUsuarios = db?.getReference("cadena_frio/usuarios")
 
-    // Cuentas de los 3 perfiles con sus hashes PBKDF2
+    // Cuentas de los 4 perfiles con sus hashes PBKDF2 (incluyendo ADMIN)
     private val cuentasSistema = mutableMapOf(
+        "admin@inacapmail.cl" to CuentaRegistrada(
+            email = "admin@inacapmail.cl",
+            salt = "SALT_ADM_TI3042_2026",
+            passwordHash = SeguridadIso27400.generarHashPassword("AdminFrio2026!", "SALT_ADM_TI3042_2026"),
+            rol = RolUsuario.ADMIN
+        ),
         "supervisor@inacapmail.cl" to CuentaRegistrada(
             email = "supervisor@inacapmail.cl",
             salt = "SALT_SUP_TI3042_2026",
@@ -138,19 +146,30 @@ class FirebaseRepository {
         val cuentaLocal = cuentasSistema[correoLimpio]
 
         if (cuentaLocal != null) {
+            if (cuentaLocal.bloqueada) {
+                onError("Cuenta ${cuentaLocal.email} bloqueada permanentemente tras 3 intentos fallidos. Solicita desbloqueo a un ADMIN.")
+                return
+            }
+
             val coincideHash = SeguridadIso27400.verificarPasswordHash(
                 passwordIngresada = password,
                 salt = cuentaLocal.salt,
                 hashEsperado = cuentaLocal.passwordHash
             )
             if (!coincideHash) {
-                val msgFallo = SeguridadIso27400.registrarFalloCredenciales(
-                    "Contrasena incorrecta para ${cuentaLocal.email}"
-                )
-                onError(msgFallo)
+                cuentaLocal.intentosFallidos++
+                if (cuentaLocal.intentosFallidos >= SeguridadIso27400.MAX_INTENTOS_LOGIN) {
+                    cuentaLocal.bloqueada = true
+                    sincronizarEstadoCuenta(cuentaLocal)
+                    onError("Cuenta ${cuentaLocal.email} bloqueada permanentemente tras 3 intentos fallidos. Solo un ADMIN puede desbloquearla.")
+                } else {
+                    val restantes = SeguridadIso27400.MAX_INTENTOS_LOGIN - cuentaLocal.intentosFallidos
+                    onError("Contrasena incorrecta para ${cuentaLocal.email} (Intento ${cuentaLocal.intentosFallidos}/3 - Quedan $restantes intento(s)).")
+                }
                 return
             }
 
+            cuentaLocal.intentosFallidos = 0
             SeguridadIso27400.reiniciarIntentosLogin()
             emailSesionLocal = cuentaLocal.email
             rolSesionActual = cuentaLocal.rol
@@ -412,5 +431,136 @@ class FirebaseRepository {
                 refHistorial?.push()?.setValue(eventoLocal)
             }
         } catch (e: Exception) {}
+    }
+
+    // Envia correo oficial de recuperacion de contrasena mediante Firebase Auth
+    fun enviarCorreoRecuperacion(
+        email: String,
+        onExito: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val correoLimpio = email.trim()
+        if (correoLimpio.isEmpty() || !correoLimpio.contains("@")) {
+            onError("Ingresa un correo valido para recuperar tu contrasena.")
+            return
+        }
+        val firebaseAuth = auth
+        if (firebaseAuth == null) {
+            onError("Servicio de autenticacion no disponible.")
+            return
+        }
+        firebaseAuth.sendPasswordResetEmail(correoLimpio)
+            .addOnSuccessListener {
+                onExito("Se envio un enlace de recuperacion a $correoLimpio.")
+            }
+            .addOnFailureListener { err ->
+                onError(err.localizedMessage ?: "No se pudo enviar el correo de recuperacion.")
+            }
+    }
+
+    // --- Gestion de usuarios exclusiva para rol ADMIN ---
+    fun listarCuentas(): List<CuentaRegistrada> {
+        return cuentasSistema.values.sortedBy { it.rol.ordinal }
+    }
+
+    fun crearUsuarioPorAdmin(
+        email: String,
+        password: String,
+        confirmarPassword: String,
+        rol: RolUsuario,
+        onExito: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!rolSesionActual.puedeGestionarUsuarios) {
+            onError("Solo un usuario ADMIN puede crear cuentas nuevas.")
+            return
+        }
+        val correo = email.trim().lowercase()
+        if (!correo.contains("@") || !correo.contains(".")) {
+            onError("Ingresa un correo institucional valido.")
+            return
+        }
+        if (cuentasSistema.containsKey(correo)) {
+            onError("Ya existe una cuenta registrada con el correo $correo.")
+            return
+        }
+        val errorPass = SeguridadIso27400.validarNuevaPassword(password, confirmarPassword)
+        if (errorPass != null) {
+            onError(errorPass)
+            return
+        }
+
+        val salt = "SALT_${correo.substringBefore("@").uppercase()}_${System.currentTimeMillis() % 10000}"
+        val hash = SeguridadIso27400.generarHashPassword(password, salt)
+        val nuevaCuenta = CuentaRegistrada(
+            email = correo,
+            salt = salt,
+            passwordHash = hash,
+            rol = rol,
+            bloqueada = false,
+            intentosFallidos = 0
+        )
+        cuentasSistema[correo] = nuevaCuenta
+        sincronizarEstadoCuenta(nuevaCuenta)
+        onExito("Usuario $correo creado con rol ${rol.etiqueta}.")
+    }
+
+    fun desbloquearUsuarioPorAdmin(
+        email: String,
+        onResultado: (Boolean, String) -> Unit
+    ) {
+        if (!rolSesionActual.puedeGestionarUsuarios) {
+            onResultado(false, "Solo un ADMIN puede desbloquear cuentas.")
+            return
+        }
+        val cuenta = cuentasSistema[email.trim().lowercase()]
+        if (cuenta == null) {
+            onResultado(false, "Cuenta no encontrada.")
+            return
+        }
+        cuenta.bloqueada = false
+        cuenta.intentosFallidos = 0
+        sincronizarEstadoCuenta(cuenta)
+        onResultado(true, "Cuenta ${cuenta.email} desbloqueada correctamente.")
+    }
+
+    private fun sincronizarEstadoCuenta(cuenta: CuentaRegistrada) {
+        try {
+            val claveSegura = cuenta.email.replace(".", "_").replace("@", "_at_")
+            val datos = mapOf(
+                "email" to cuenta.email,
+                "rol" to cuenta.rol.etiqueta,
+                "bloqueada" to cuenta.bloqueada,
+                "intentosFallidos" to cuenta.intentosFallidos,
+                "actualizadoEn" to System.currentTimeMillis()
+            )
+            refUsuarios?.child("directorio")?.child(claveSegura)?.setValue(datos)
+        } catch (e: Exception) {}
+    }
+
+    // Sincroniza en tiempo real bloqueos y desbloqueos administrativos desde Firebase
+    private fun iniciarObservadorDirectorioCuentas() {
+        try {
+            refUsuarios?.child("directorio")?.addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    for (hijo in snapshot.children) {
+                        val emailRemoto = hijo.child("email").getValue(String::class.java)?.trim()?.lowercase() ?: continue
+                        val bloqueadaRemota = hijo.child("bloqueada").getValue(Boolean::class.java) ?: false
+                        val intentosRemotos = hijo.child("intentosFallidos").getValue(Int::class.java) ?: 0
+                        val cuenta = cuentasSistema[emailRemoto]
+                        if (cuenta != null) {
+                            cuenta.bloqueada = bloqueadaRemota
+                            cuenta.intentosFallidos = intentosRemotos
+                        }
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {}
+            })
+        } catch (e: Exception) {}
+    }
+
+    init {
+        iniciarObservadorDirectorioCuentas()
     }
 }

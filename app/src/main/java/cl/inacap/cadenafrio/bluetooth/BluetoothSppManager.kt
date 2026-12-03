@@ -12,6 +12,8 @@ import cl.inacap.cadenafrio.security.SeguridadIso27400
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -29,10 +31,13 @@ class BluetoothSppManager(context: Context) {
     private var socket: BluetoothSocket? = null
     private var outputStream: OutputStream? = null
     private var lecturaJob: Job? = null
+    private var desconexionManual = false
 
     companion object {
         // UUID estandar para modulos seriales Bluetooth SPP
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private const val MAX_REINTENTOS_AUTO = 5
+        private const val ESPERA_RECONEXION_MS = 4000L
     }
 
     fun bluetoothDisponible(): Boolean = adapter != null && adapter.isEnabled
@@ -50,31 +55,49 @@ class BluetoothSppManager(context: Context) {
         onTelemetria: (Telemetria) -> Unit
     ) {
         desconectar()
+        desconexionManual = false
         lecturaJob = scope.launch(Dispatchers.IO) {
-            try {
-                adapter?.cancelDiscovery()
-                val btSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
-                btSocket.connect()
-                socket = btSocket
-                outputStream = btSocket.outputStream
-
-                withContext(Dispatchers.Main) {
-                    onEstadoConexion(true, "Conectado a ${device.name ?: device.address}")
-                }
-
-                val reader = BufferedReader(InputStreamReader(btSocket.inputStream))
-                while (btSocket.isConnected) {
-                    val linea = reader.readLine() ?: break
-                    val telemetria = parsearTramaSerial(linea, device.name ?: "Bluetooth-Local")
-                    if (telemetria != null) {
+            var intento = 0
+            while (isActive && !desconexionManual && intento <= MAX_REINTENTOS_AUTO) {
+                try {
+                    if (intento > 0) {
                         withContext(Dispatchers.Main) {
-                            onTelemetria(telemetria)
+                            onEstadoConexion(false, "Reconectando a ${device.name ?: "HC-05"} (intento $intento/$MAX_REINTENTOS_AUTO)...")
+                        }
+                        delay(ESPERA_RECONEXION_MS)
+                    }
+                    adapter?.cancelDiscovery()
+                    val btSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+                    btSocket.connect()
+                    socket = btSocket
+                    outputStream = btSocket.outputStream
+                    intento = 0
+
+                    withContext(Dispatchers.Main) {
+                        onEstadoConexion(true, "Conectado a ${device.name ?: device.address}")
+                    }
+
+                    val reader = BufferedReader(InputStreamReader(btSocket.inputStream))
+                    while (isActive && !desconexionManual && btSocket.isConnected) {
+                        val linea = reader.readLine() ?: break
+                        val telemetria = parsearTramaSerial(linea, device.name ?: "Bluetooth-Local")
+                        if (telemetria != null) {
+                            withContext(Dispatchers.Main) {
+                                onTelemetria(telemetria)
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    cerrarSocketSilencioso()
                 }
-            } catch (e: Exception) {
+
+                if (desconexionManual || !isActive) break
+                intento++
+            }
+
+            if (!desconexionManual) {
                 withContext(Dispatchers.Main) {
-                    onEstadoConexion(false, "Desconectado: ${e.localizedMessage ?: "Error BT"}")
+                    onEstadoConexion(false, "Conexion perdida tras $MAX_REINTENTOS_AUTO intentos.")
                 }
             }
         }
@@ -97,8 +120,13 @@ class BluetoothSppManager(context: Context) {
     }
 
     fun desconectar() {
+        desconexionManual = true
         lecturaJob?.cancel()
         lecturaJob = null
+        cerrarSocketSilencioso()
+    }
+
+    private fun cerrarSocketSilencioso() {
         try {
             outputStream?.close()
             socket?.close()
@@ -110,9 +138,9 @@ class BluetoothSppManager(context: Context) {
         }
     }
 
-    // Lee el formato "T:5.2,P:0" que manda el Arduino por Serial
+    // Lee el formato "T:5.2,P:0*XX" (o "T:5.2,P:0") que manda el Arduino por Serial
     private fun parsearTramaSerial(trama: String, origen: String): Telemetria? {
-        val limpia = trama.trim()
+        val limpia = SeguridadIso27400.verificarTramaSerialSegura(trama) ?: return null
         val idxT = limpia.indexOf("T:")
         val idxP = limpia.indexOf(",P:")
         if (idxT != 0 || idxP < 3) return null

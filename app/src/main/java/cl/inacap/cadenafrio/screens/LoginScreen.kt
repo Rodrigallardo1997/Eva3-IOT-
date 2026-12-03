@@ -32,6 +32,7 @@ fun LoginScreen(
     var mostrarPassword by remember { mutableStateOf(false) }
     var cargando by remember { mutableStateOf(false) }
     var mensajeError by remember { mutableStateOf<String?>(null) }
+    var mensajeInfo by remember { mutableStateOf<String?>(null) }
     var segundosBloqueo by remember { mutableLongStateOf(SeguridadIso27400.segundosRestantesBloqueo()) }
 
     // Contador para cuando se bloquea el login por fallar 3 veces
@@ -195,7 +196,33 @@ fun LoginScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            TextButton(
+                onClick = {
+                    mensajeError = null
+                    mensajeInfo = null
+                    repo.enviarCorreoRecuperacion(
+                        email = email,
+                        onExito = { msg -> mensajeInfo = msg },
+                        onError = { err -> mensajeError = err }
+                    )
+                },
+                enabled = !cargando && !estaBloqueado
+            ) {
+                Text("Olvidaste tu contrasena?")
+            }
+
+            if (mensajeInfo != null) {
+                Text(
+                    text = mensajeInfo!!,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

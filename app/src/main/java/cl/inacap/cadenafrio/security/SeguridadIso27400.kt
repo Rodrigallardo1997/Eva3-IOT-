@@ -121,14 +121,50 @@ object SeguridadIso27400 {
         return null
     }
 
+    private val CLAVES_DEBILES = setOf(
+        "123456", "12345678", "123456789", "password", "admin123", "inacap", "inacap123", "qwerty123"
+    )
+
     fun validarNuevaPassword(nuevaPassword: String, confirmarPassword: String): String? {
-        if (nuevaPassword.length < 6) {
-            return "La nueva contrasena debe tener al menos 6 caracteres."
+        if (nuevaPassword.length < 8) {
+            return "La nueva contrasena debe tener al menos 8 caracteres."
+        }
+        if (CLAVES_DEBILES.contains(nuevaPassword.lowercase())) {
+            return "Contrasena demasiado facil de adivinar. Elige una mas segura."
+        }
+        val tieneMayus = nuevaPassword.any { it.isUpperCase() }
+        val tieneMinus = nuevaPassword.any { it.isLowerCase() }
+        val tieneDigito = nuevaPassword.any { it.isDigit() }
+        if (!tieneMayus || !tieneMinus || !tieneDigito) {
+            return "Debe incluir mayuscula, minuscula y al menos un numero."
         }
         if (nuevaPassword != confirmarPassword) {
             return "Las contrasenas nuevas no coinciden."
         }
         return null
+    }
+
+    // Calcula checksum XOR en 2 digitos hex para validar integridad en enlace serial Bluetooth
+    fun calcularChecksumXor(cuerpo: String): String {
+        var xorVal = 0
+        for (ch in cuerpo) {
+            xorVal = xorVal xor ch.code
+        }
+        return String.format("%02X", xorVal and 0xFF)
+    }
+
+    // Verifica trama serial con checksum opcional ("T:5.2,P:0*XX"). Devuelve el cuerpo limpio o null si esta corrupta
+    fun verificarTramaSerialSegura(trama: String): String? {
+        val limpia = trama.trim()
+        val idxAsterisco = limpia.indexOf('*')
+        if (idxAsterisco == -1) return limpia
+
+        val cuerpo = limpia.substring(0, idxAsterisco)
+        val checksumRecibido = limpia.substring(idxAsterisco + 1).trim()
+        if (checksumRecibido.length != 2) return null
+
+        val esperado = calcularChecksumXor(cuerpo)
+        return if (checksumRecibido.equals(esperado, ignoreCase = true)) cuerpo else null
     }
 
     // Genera una firma HMAC-SHA256 para comprobar que el dato no fue modificado
@@ -170,7 +206,11 @@ object SeguridadIso27400 {
     }
 
     fun esComandoValido(comando: String): Boolean {
-        return comando == "CMD:SILENCIO" || comando == "CMD:AUTO" || comando == "CMD:TEST"
+        return comando == "CMD:SILENCIO" ||
+            comando == "CMD:AUTO" ||
+            comando == "CMD:TEST" ||
+            comando == "CMD:SYNC" ||
+            comando == "CMD:ECO"
     }
 
     // Revisa si el rol del usuario tiene permiso para mandar ese comando
@@ -178,7 +218,7 @@ object SeguridadIso27400 {
         if (!esComandoValido(comando)) return false
         return when (comando) {
             "CMD:SILENCIO" -> rol.puedeSilenciarAlarma
-            "CMD:AUTO", "CMD:TEST" -> rol.puedeEjecutarTestYAuto
+            "CMD:AUTO", "CMD:TEST", "CMD:SYNC", "CMD:ECO" -> rol.puedeEjecutarTestYAuto
             else -> false
         }
     }

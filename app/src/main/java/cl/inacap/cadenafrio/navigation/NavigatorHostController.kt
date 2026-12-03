@@ -5,6 +5,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import cl.inacap.cadenafrio.data.FirebaseRepository
+import cl.inacap.cadenafrio.screens.AdminUsuariosScreen
 import cl.inacap.cadenafrio.screens.BluetoothScreen
 import cl.inacap.cadenafrio.screens.DashboardScreen
 import cl.inacap.cadenafrio.screens.EmisorSimuladorScreen
@@ -17,6 +18,7 @@ object Rutas {
     const val HISTORIAL = "historial"
     const val EMISOR = "emisor"
     const val BLUETOOTH = "bluetooth"
+    const val ADMIN = "admin"
 }
 
 @Composable
@@ -41,12 +43,19 @@ fun NavigatorHostController(repo: FirebaseRepository) {
                 onIrHistorial = { navController.navigate(Rutas.HISTORIAL) },
                 onIrEmisor = { navController.navigate(Rutas.EMISOR) },
                 onIrBluetooth = { navController.navigate(Rutas.BLUETOOTH) },
+                onIrAdmin = { navController.navigate(Rutas.ADMIN) },
                 onCerrarSesion = {
                     repo.cerrarSesion()
                     navController.navigate(Rutas.LOGIN) {
                         popUpTo(Rutas.DASHBOARD) { inclusive = true }
                     }
                 }
+            )
+        }
+        composable(Rutas.ADMIN) {
+            AdminUsuariosScreen(
+                repo = repo,
+                onVolver = { navController.popBackStack() }
             )
         }
         composable(Rutas.BLUETOOTH) {

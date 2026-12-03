@@ -8,8 +8,19 @@ enum class RolUsuario(
     val puedeSilenciarAlarma: Boolean,
     val puedeEjecutarTestYAuto: Boolean,
     val puedeUsarBluetooth: Boolean,
-    val puedeUsarEmisor: Boolean
+    val puedeUsarEmisor: Boolean,
+    val puedeGestionarUsuarios: Boolean = false
 ) {
+    ADMIN(
+        etiqueta = "ADMIN",
+        descripcionPermisos = "Administrador: control total, creacion de usuarios/admins y desbloqueo de cuentas",
+        emailDemo = "admin@inacapmail.cl",
+        puedeSilenciarAlarma = true,
+        puedeEjecutarTestYAuto = true,
+        puedeUsarBluetooth = true,
+        puedeUsarEmisor = true,
+        puedeGestionarUsuarios = true
+    ),
     SUPERVISOR(
         etiqueta = "SUPERVISOR",
         descripcionPermisos = "Acceso completo a monitor, historial, comandos, bluetooth y emisor",
@@ -17,7 +28,8 @@ enum class RolUsuario(
         puedeSilenciarAlarma = true,
         puedeEjecutarTestYAuto = true,
         puedeUsarBluetooth = true,
-        puedeUsarEmisor = true
+        puedeUsarEmisor = true,
+        puedeGestionarUsuarios = false
     ),
     OPERADOR(
         etiqueta = "OPERADOR",
@@ -26,7 +38,8 @@ enum class RolUsuario(
         puedeSilenciarAlarma = false,
         puedeEjecutarTestYAuto = false,
         puedeUsarBluetooth = false,
-        puedeUsarEmisor = false
+        puedeUsarEmisor = false,
+        puedeGestionarUsuarios = false
     ),
     TECNICO_IOT(
         etiqueta = "TECNICO_IOT",
@@ -35,13 +48,16 @@ enum class RolUsuario(
         puedeSilenciarAlarma = false,
         puedeEjecutarTestYAuto = true,
         puedeUsarBluetooth = true,
-        puedeUsarEmisor = true
+        puedeUsarEmisor = true,
+        puedeGestionarUsuarios = false
     );
 
     companion object {
         fun inferirPorEmail(email: String): RolUsuario {
             val correo = email.trim().lowercase()
-            return if (correo.startsWith("supervisor") || correo.startsWith("admin")) {
+            return if (correo.startsWith("admin")) {
+                ADMIN
+            } else if (correo.startsWith("supervisor")) {
                 SUPERVISOR
             } else if (correo.startsWith("tecnico") || correo.startsWith("iot")) {
                 TECNICO_IOT

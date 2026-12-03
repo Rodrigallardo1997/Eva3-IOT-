@@ -1,5 +1,6 @@
 package cl.inacap.cadenafrio.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -10,16 +11,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cl.inacap.cadenafrio.data.FirebaseRepository
 import cl.inacap.cadenafrio.model.EstadoCadenaFrio
+import cl.inacap.cadenafrio.model.EventoHistorial
 import cl.inacap.cadenafrio.model.RolUsuario
 import cl.inacap.cadenafrio.model.Telemetria
 import cl.inacap.cadenafrio.security.SeguridadIso27400
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -28,24 +35,40 @@ fun DashboardScreen(
     onIrHistorial: () -> Unit,
     onIrEmisor: () -> Unit,
     onIrBluetooth: () -> Unit,
+    onIrAdmin: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
     val context = LocalContext.current
     var telemetria by remember { mutableStateOf(Telemetria()) }
+    var historialReciente by remember { mutableStateOf<List<EventoHistorial>>(emptyList()) }
     var feedbackComando by remember { mutableStateOf<String?>(null) }
     var esErrorPermiso by remember { mutableStateOf(false) }
     var mostrarDialogoPassword by remember { mutableStateOf(false) }
+    var ahoraMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val conectadoRed = remember { SeguridadIso27400.hayConexionRed(context) }
     val rol = repo.rolActual()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            ahoraMs = System.currentTimeMillis()
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = repo.observarTelemetriaActual { nueva ->
             telemetria = nueva
         }
+        val histListener = repo.observarHistorial { lista ->
+            historialReciente = lista.take(10).reversed()
+        }
         onDispose {
             repo.removerObservadorActual(listener)
+            repo.removerObservadorHistorial(histListener)
         }
     }
+
+    val segSinSenal = ((ahoraMs - telemetria.timestamp) / 1000L).coerceAtLeast(0L)
 
     val estadoActual = EstadoCadenaFrio.evaluar(telemetria.temperatura, telemetria.puertaAbierta)
     val integridadOk = SeguridadIso27400.verificarFirmaIntegridad(telemetria)
@@ -96,6 +119,11 @@ fun DashboardScreen(
                     }
                 },
                 actions = {
+                    if (rol.puedeGestionarUsuarios) {
+                        IconButton(onClick = onIrAdmin) {
+                            Icon(Icons.Default.ManageAccounts, contentDescription = "Gestionar usuarios")
+                        }
+                    }
                     IconButton(onClick = { mostrarDialogoPassword = true }) {
                         Icon(Icons.Default.Key, contentDescription = "Cambiar contrasena")
                     }
@@ -163,9 +191,9 @@ fun DashboardScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Usuario: ${repo.usuarioActualEmail() ?: "Activo"} | Red Wi-Fi: ${if (conectadoRed) "Activa (TLS)" else "Sin red"}",
+                text = "Usuario: ${repo.usuarioActualEmail() ?: "Activo"} | Red: ${if (conectadoRed) "Wi-Fi TLS" else "Sin red"} | Senal: hace ${segSinSenal}s",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (segSinSenal > 20L) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             // Tarjeta principal con el estado de la camara
@@ -302,6 +330,23 @@ fun DashboardScreen(
                 ) {
                     Text("Test")
                 }
+                OutlinedButton(
+                    onClick = {
+                        repo.enviarComandoActuador("CMD:ECO") { ok, msg ->
+                            esErrorPermiso = !ok
+                            feedbackComando = msg
+                        }
+                    },
+                    enabled = rol.puedeEjecutarTestYAuto,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Eco")
+                }
+            }
+
+            // Grafico nativo de tendencia termica (banda segura 2.0 - 8.0 C)
+            if (historialReciente.size >= 2) {
+                TarjetaGraficoTendencia(eventos = historialReciente)
             }
 
             if (rol == RolUsuario.OPERADOR) {
@@ -351,6 +396,66 @@ fun DashboardScreen(
                     fontWeight = FontWeight.Medium,
                     color = if (esErrorPermiso) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TarjetaGraficoTendencia(eventos: List<EventoHistorial>) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "Tendencia Termica (ultimas ${eventos.size} lecturas)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Franja verde: rango seguro 2.0 - 8.0 °C",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp)
+            ) {
+                val minT = 0.0
+                val maxT = 14.0
+                fun mapY(temp: Double): Float {
+                    val clamped = temp.coerceIn(minT, maxT)
+                    return (size.height - ((clamped - minT) / (maxT - minT)) * size.height).toFloat()
+                }
+
+                // Franja segura 2.0 a 8.0 C
+                val yTopSegura = mapY(8.0)
+                val yBotSegura = mapY(2.0)
+                drawRect(
+                    color = Color(0x331B7F3A),
+                    topLeft = Offset(0f, yTopSegura),
+                    size = Size(size.width, yBotSegura - yTopSegura)
+                )
+
+                val stepX = if (eventos.size > 1) size.width / (eventos.size - 1) else size.width
+                val path = Path()
+                eventos.forEachIndexed { idx, ev ->
+                    val x = idx * stepX
+                    val y = mapY(ev.temperatura)
+                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path = path, color = Color(0xFF1565C0), style = Stroke(width = 5f))
+
+                eventos.forEachIndexed { idx, ev ->
+                    val x = idx * stepX
+                    val y = mapY(ev.temperatura)
+                    val ptColor = when {
+                        ev.temperatura >= 8.0 -> Color(0xFFA8123B)
+                        ev.temperatura < 2.0 -> Color(0xFF1E64B7)
+                        else -> Color(0xFF1B7F3A)
+                    }
+                    drawCircle(color = ptColor, radius = 7f, center = Offset(x, y))
+                }
             }
         }
     }

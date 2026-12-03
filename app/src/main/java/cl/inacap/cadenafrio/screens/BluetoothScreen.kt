@@ -22,8 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import cl.inacap.cadenafrio.bluetooth.BluetoothSppManager
 import cl.inacap.cadenafrio.data.FirebaseRepository
+import cl.inacap.cadenafrio.data.OfflineSyncBuffer
 import cl.inacap.cadenafrio.model.EstadoCadenaFrio
 import cl.inacap.cadenafrio.model.Telemetria
+import cl.inacap.cadenafrio.security.SeguridadIso27400
 
 // Pantalla para conectar por Bluetooth de forma local (HC-05 o ESP32)
 @SuppressLint("MissingPermission")
@@ -36,6 +38,7 @@ fun BluetoothScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val btManager = remember { BluetoothSppManager(context) }
+    val offlineBuffer = remember { OfflineSyncBuffer(context) }
 
     val permisosRequeridos = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -58,6 +61,8 @@ fun BluetoothScreen(
     var mensajeEstado by remember { mutableStateOf("Selecciona un dispositivo HC-05 / ESP32") }
     var telemetriaLocal by remember { mutableStateOf<Telemetria?>(null) }
     var reenviarAFirebase by remember { mutableStateOf(false) }
+    var pendientesOffline by remember { mutableIntStateOf(offlineBuffer.cantidadPendientes()) }
+    var avisoSync by remember { mutableStateOf<String?>(null) }
 
     val launcherPermisos = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -142,6 +147,65 @@ fun BluetoothScreen(
                             modifier = Modifier.weight(1f)
                         ) { Text("Salir") }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                btManager.enviarComando("CMD:SYNC", scope) { ok ->
+                                    avisoSync = if (ok) "Solicitando buffer offline del Arduino..." else "No se pudo enviar CMD:SYNC"
+                                }
+                            },
+                            enabled = rol.puedeEjecutarTestYAuto,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Sync Arduino") }
+                        OutlinedButton(
+                            onClick = {
+                                btManager.enviarComando("CMD:ECO", scope) { ok ->
+                                    avisoSync = if (ok) "Modo ahorro de energia (CMD:ECO) alternado." else "Error al enviar CMD:ECO"
+                                }
+                            },
+                            enabled = rol.puedeEjecutarTestYAuto,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Modo Eco") }
+                    }
+                }
+
+                if (pendientesOffline > 0) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Buffer local: $pendientesOffline lectura(s) pendiente(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            TextButton(
+                                onClick = {
+                                    offlineBuffer.sincronizarSiHayRed(context, repo) { cant ->
+                                        pendientesOffline = offlineBuffer.cantidadPendientes()
+                                        avisoSync = "Sincronizadas $cant lectura(s) con Firebase."
+                                    }
+                                }
+                            ) { Text("Subir") }
+                        }
+                    }
+                }
+
+                if (avisoSync != null) {
+                    Text(
+                        text = avisoSync!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
 
                 Row(
@@ -168,7 +232,16 @@ fun BluetoothScreen(
                                     onTelemetria = { t ->
                                         telemetriaLocal = t
                                         if (reenviarAFirebase) {
-                                            repo.publicarTelemetria(t.temperatura, t.puertaAbierta, t.origen) {}
+                                            if (SeguridadIso27400.hayConexionRed(context)) {
+                                                offlineBuffer.sincronizarSiHayRed(context, repo) { cant ->
+                                                    avisoSync = "Sincronizadas $cant lectura(s) offline."
+                                                }
+                                                repo.publicarTelemetria(t.temperatura, t.puertaAbierta, t.origen) {}
+                                                pendientesOffline = offlineBuffer.cantidadPendientes()
+                                            } else {
+                                                offlineBuffer.guardarPendiente(t)
+                                                pendientesOffline = offlineBuffer.cantidadPendientes()
+                                            }
                                         }
                                     }
                                 )

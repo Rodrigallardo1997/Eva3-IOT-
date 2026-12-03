@@ -97,4 +97,38 @@ class CadenaFrioTest {
         assertTrue(SeguridadIso27400.verificarFirmaIntegridad(lectura))
         assertFalse(SeguridadIso27400.verificarFirmaIntegridad(lecturaAlterada))
     }
+
+    @Test
+    fun testChecksumTramaSerial() {
+        val cuerpo = "T:24.8,P:0"
+        val chk = SeguridadIso27400.calcularChecksumXor(cuerpo)
+        assertEquals(cuerpo, SeguridadIso27400.verificarTramaSerialSegura("$cuerpo*$chk"))
+        assertNull(SeguridadIso27400.verificarTramaSerialSegura("$cuerpo*FF"))
+        assertEquals(cuerpo, SeguridadIso27400.verificarTramaSerialSegura(cuerpo))
+    }
+
+    @Test
+    fun testValidadorPasswordFuerte() {
+        assertNotNull(SeguridadIso27400.validarNuevaPassword("123456", "123456"))
+        assertNotNull(SeguridadIso27400.validarNuevaPassword("admin123", "admin123"))
+        assertNotNull(SeguridadIso27400.validarNuevaPassword("solominusculas1", "solominusculas1"))
+        assertNull(SeguridadIso27400.validarNuevaPassword("FrioSegura2026!", "FrioSegura2026!"))
+    }
+
+    @Test
+    fun testComandosUnidad3SyncEco() {
+        assertTrue(SeguridadIso27400.tienePermisoComando(RolUsuario.SUPERVISOR, "CMD:SYNC"))
+        assertTrue(SeguridadIso27400.tienePermisoComando(RolUsuario.TECNICO_IOT, "CMD:ECO"))
+        assertFalse(SeguridadIso27400.tienePermisoComando(RolUsuario.OPERADOR, "CMD:SYNC"))
+        assertFalse(SeguridadIso27400.tienePermisoComando(RolUsuario.OPERADOR, "CMD:ECO"))
+    }
+
+    @Test
+    fun testRolAdminGestionUsuarios() {
+        assertTrue(RolUsuario.ADMIN.puedeGestionarUsuarios)
+        assertFalse(RolUsuario.SUPERVISOR.puedeGestionarUsuarios)
+        assertFalse(RolUsuario.OPERADOR.puedeGestionarUsuarios)
+        assertFalse(RolUsuario.TECNICO_IOT.puedeGestionarUsuarios)
+        assertEquals(RolUsuario.ADMIN, RolUsuario.inferirPorEmail("admin@inacapmail.cl"))
+    }
 }

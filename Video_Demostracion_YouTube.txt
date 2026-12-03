@@ -1,0 +1,5 @@
+Proyecto: CadenaFrioApp - Monitoreo de Cadena de Frio Biomedica IoT (TI3042 - INACAP)
+Evaluacion Sumativa Unidad 3
+
+Video demostracion en YouTube:
+https://youtu.be/_hWoOHJOtsk
